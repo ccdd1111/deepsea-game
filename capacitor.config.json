@@ -1,0 +1,10 @@
+{
+  "appId": "com.yourname.deepsea",
+  "appName": "深海吞噬战",
+  "webDir": "www",
+  "ios": {
+    "scrollEnabled": false,
+    "contentInset": "never",
+    "backgroundColor": "#000000"
+  }
+}
