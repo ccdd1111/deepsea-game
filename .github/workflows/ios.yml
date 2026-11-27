@@ -6,11 +6,10 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
-    # Capacitor 8 要求 Xcode 26+，所以必須用 macos-26
     runs-on: macos-26
     timeout-minutes: 45
 
@@ -35,7 +34,7 @@ jobs:
             npx cap sync ios
           fi
 
-      - name: 調整 Info.plist（隱藏狀態列、鎖直向）
+      - name: 調整 Info.plist
         run: |
           P=ios/App/App/Info.plist
           PB=/usr/libexec/PlistBuddy
@@ -44,18 +43,11 @@ jobs:
           $PB -c "Delete :UISupportedInterfaceOrientations" $P 2>/dev/null || true
           $PB -c "Add :UISupportedInterfaceOrientations array" $P
           $PB -c "Add :UISupportedInterfaceOrientations:0 string UIInterfaceOrientationPortrait" $P
-          echo "----- Info.plist 檢查 -----"
-          $PB -c "Print :UIStatusBarHidden" $P
-          $PB -c "Print :UISupportedInterfaceOrientations" $P
 
       - name: 編譯（不簽名）
         run: |
           cd ios/App
-          if [ -d App.xcworkspace ]; then
-            TARGET="-workspace App.xcworkspace"
-          else
-            TARGET="-project App.xcodeproj"
-          fi
+          if [ -d App.xcworkspace ]; then TARGET="-workspace App.xcworkspace"; else TARGET="-project App.xcodeproj"; fi
           xcodebuild $TARGET \
             -scheme App \
             -configuration Release \
@@ -74,8 +66,10 @@ jobs:
           zip -qry DeepSea.ipa Payload
           ls -lh DeepSea.ipa
 
-      - uses: actions/upload-artifact@v4
+      - name: 發佈到 Releases
+        uses: softprops/action-gh-release@v2
         with:
-          name: DeepSea-ipa
-          path: ${{ runner.temp }}/DeepSea.ipa
-          retention-days: 30
+          tag_name: ipa-latest
+          name: 深海吞噬战 最新版
+          files: ${{ runner.temp }}/DeepSea.ipa
+          draft: false
