@@ -1,0 +1,843 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>深海吞噬战 - 友好平衡版</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+        body {
+            width: 100vw; height: 100vh; background: #000; color: #fff;
+            font-family: 'Courier New', Courier, monospace; overflow: hidden; touch-action: none;
+        }
+        canvas { display: block; }
+        #ui { position: fixed; top: 10px; left: 0; width: 100%; text-align: center; z-index: 10; pointer-events: none; }
+        h1 { font-size: 4.5vw; margin-bottom: 3px; color: #00ccff; text-shadow: 0 0 10px #00ccff; }
+        #score { font-size: 4vw; color: #ffdd00; text-shadow: 0 0 8px #ffdd00; font-weight: bold; }
+        #combo { font-size: 4.5vw; color: #ff8800; text-shadow: 0 0 10px #ff8800; font-weight: bold;
+                 height: 6vw; margin-top: 2px; opacity: 0; transition: opacity 0.3s; }
+        #buffbar { position: fixed; top: 10px; left: 10px; z-index: 10; font-size: 3vw; pointer-events: none; }
+        #buffbar div { margin-bottom: 3px; text-shadow: 0 0 6px currentColor; }
+        #dashbtn {
+            position: fixed; bottom: 25px; left: 20px; width: 72px; height: 72px;
+            border-radius: 50%; background: rgba(0, 255, 200, 0.12);
+            border: 2px solid rgba(0, 255, 200, 0.6);
+            display: flex; justify-content: center; align-items: center;
+            font-size: 30px; z-index: 8; user-select: none; overflow: hidden;
+        }
+        #dashfill { position: absolute; bottom: 0; left: 0; width: 100%; background: rgba(0, 255, 200, 0.35); }
+        #dashbtn span { position: relative; z-index: 2; }
+        #speedmeter { position: fixed; bottom: 25px; right: 15px; z-index: 10; pointer-events: none; width: 110px; text-align: right; }
+        #speedlabel { font-size: 3vw; color: #aaa; margin-bottom: 2px; }
+        #speedbar { width: 100%; height: 8px; background: rgba(255,255,255,0.15); border-radius: 4px; overflow: hidden; }
+        #speedfill { height: 100%; width: 100%; border-radius: 4px; transition: width 0.3s, background 0.3s; }
+        #sizehint { position: fixed; bottom: 55px; right: 15px; font-size: 2.5vw; color: #666; z-index: 10; pointer-events: none; }
+        #doublehint { position: fixed; bottom: 8px; left: 0; width: 100%; text-align: center;
+                      font-size: 2.5vw; color: #555; z-index: 10; pointer-events: none; }
+        #bossbar { position: fixed; top: 0; left: 0; width: 100%; height: 8px;
+                   background: rgba(255,255,255,0.2); z-index: 11; display: none; }
+        #bossfill { height: 100%; width: 100%; background: #ff0033; box-shadow: 0 0 10px #ff0033; transition: width 0.2s linear; }
+        #joystick { position: fixed; width: 100px; height: 100px; border: 2px solid rgba(0,255,255,0.3);
+                    border-radius: 50%; z-index: 5; pointer-events: none; display: none; }
+        #joystick_inner { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+                           width: 40px; height: 40px; background: rgba(0,255,255,0.5); border-radius: 50%; }
+    </style>
+</head>
+<body>
+    <div id="bossbar"><div id="bossfill"></div></div>
+    <div id="ui">
+        <h1>深海吞噬战 · 友好版</h1>
+        <div id="score">得分: 0 | 最高: 0</div>
+        <div id="combo"></div>
+    </div>
+    <div id="buffbar"></div>
+    <div id="dashbtn"><div id="dashfill" style="height:0%"></div><span>💨</span></div>
+    <div id="speedmeter">
+        <div id="speedlabel">⚡ 速度</div>
+        <div id="speedbar"><div id="speedfill"></div></div>
+    </div>
+    <div id="sizehint">体型越大越慢</div>
+    <div id="doublehint">双击=吐鱼瘦身 | 按钮冲刺 | 绿圈=隐身 | 体型封顶60</div>
+    <canvas id="gameCanvas"></canvas>
+    <div id="joystick"><div id="joystick_inner"></div></div>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const scoreElement = document.getElementById('score');
+        const comboElement = document.getElementById('combo');
+        const buffbarElement = document.getElementById('buffbar');
+        const speedfillElement = document.getElementById('speedfill');
+        const bossbarElement = document.getElementById('bossbar');
+        const bossfillElement = document.getElementById('bossfill');
+        const joystick = document.getElementById('joystick');
+        const joystickInner = document.getElementById('joystick_inner');
+        const dashBtn = document.getElementById('dashbtn');
+        const dashfillElement = document.getElementById('dashfill');
+
+        // ===== 平衡性常量（改这里就能调难度） =====
+        const MAX_SIZE = 60;           // 体型封顶
+        const MIN_SCALE = 0.3;         // 镜头最小缩放（越小看得越广）
+        const SHARK_SPEED_RATIO = 0.96;// 鲨鱼速度 = 玩家的96%（比玩家慢！）
+        const MAX_ENEMIES = 4;         // 鲨鱼最大数量
+        const EASY_SCORE = 40;         // 前这么多分内只有1条鲨鱼
+        const BOSS_START = 50;         // BOSS首次出现分数
+
+        let player, fishes, particles, bubbles, powerups, texts, spitFish, kelps;
+        let score, highScore, isGameOver, animationId;
+        let combo, comboTimer, stunTimer;
+        let buffs = { speed: 0, shield: 0, magnet: 0, freeze: 0 };
+        let dashTimer = 0, dashCooldown = 0;
+        let boss = null, nextBossScore = BOSS_START;
+        let camera = { x: 0, y: 0, scale: 1, targetScale: 1 };
+        let touchStartX = 0, touchStartY = 0, isTouching = false;
+        let moveDir = { x: 0, y: 0 };
+        let lastTapTime = 0;
+
+        highScore = parseInt(localStorage.getItem('fishHighScore') || '0');
+
+        function resizeCanvas() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+        }
+        window.addEventListener('resize', resizeCanvas);
+        resizeCanvas();
+
+        function getPlayerSpeed() {
+            let base = Math.max(2.2, 4 - (player.size - 20) * 0.03); // 减速更温和
+            if (buffs.speed > 0) base *= 2;
+            if (dashTimer > 0) base *= 3;
+            if (stunTimer > 0) base = 0;
+            return base;
+        }
+
+        const POWERUP_TYPES = [
+            { type: 'speed',  color: '#00ff00', label: '⚡加速' },
+            { type: 'shield', color: '#00aaff', label: '🛡护盾' },
+            { type: 'magnet', color: '#ffaa00', label: '🧲磁力' },
+            { type: 'freeze', color: '#99ffff', label: '❄冰冻' }
+        ];
+
+        function initGame() {
+            player = { x: 0, y: 0, size: 20, targetSize: 20, color: '#00ccff', spitCooldown: 0, hidden: false };
+            fishes = []; particles = []; powerups = []; texts = []; spitFish = []; kelps = [];
+            score = 0; isGameOver = false;
+            combo = 0; comboTimer = 0; stunTimer = 0;
+            buffs = { speed: 0, shield: 0, magnet: 0, freeze: 0 };
+            dashTimer = 0; dashCooldown = 0;
+            boss = null; nextBossScore = BOSS_START;
+            camera = { x: 0, y: 0, scale: 1, targetScale: 1 };
+            bossbarElement.style.display = 'none';
+            bubbles = [];
+            for(let i=0; i<60; i++) {
+                bubbles.push({ x:(Math.random()-0.5)*2000, y:(Math.random()-0.5)*2000,
+                               r:Math.random()*5+2, speed:Math.random()+0.5 });
+            }
+            for (let i = 0; i < 30; i++) spawnFish('food');
+            for (let i = 0; i < 3; i++) spawnSchool();
+            for (let i = 0; i < 1; i++) spawnFish('enemy'); // 开局只有1条
+            for (let i = 0; i < 2; i++) spawnFish('jelly'); // 水母减少
+            for (let i = 0; i < 6; i++) spawnKelp();
+            if (animationId) cancelAnimationFrame(animationId);
+            gameLoop();
+        }
+
+        // ===== 输入 =====
+        function handleTouchStart(e) {
+            if (isGameOver) { initGame(); return; }
+            e.preventDefault();
+            if (e.touches && e.touches.length > 0) {
+                let now = Date.now();
+                let tx = e.touches[0].clientX, ty = e.touches[0].clientY;
+                if (now - lastTapTime < 300) { trySpitFish(); lastTapTime = 0; return; }
+                lastTapTime = now;
+                touchStartX = tx; touchStartY = ty;
+                isTouching = true;
+                joystick.style.left = (tx-50)+'px';
+                joystick.style.top = (ty-50)+'px';
+                joystick.style.display = 'block';
+            }
+        }
+        function handleTouchMove(e) {
+            if (!isTouching || isGameOver) return;
+            e.preventDefault();
+            if (e.touches && e.touches.length > 0) {
+                let dx = e.touches[0].clientX - touchStartX;
+                let dy = e.touches[0].clientY - touchStartY;
+                let dist = Math.sqrt(dx*dx+dy*dy);
+                if (dist > 10) {
+                    moveDir.x = dx/dist; moveDir.y = dy/dist;
+                    let cd = Math.min(dist, 30);
+                    joystickInner.style.left = (50+(dx/dist)*cd)+'px';
+                    joystickInner.style.top = (50+(dy/dist)*cd)+'px';
+                }
+            }
+        }
+        function handleTouchEnd() {
+            isTouching = false; moveDir.x = 0; moveDir.y = 0;
+            joystick.style.display = 'none';
+            joystickInner.style.left = '50%'; joystickInner.style.top = '50%';
+        }
+        canvas.addEventListener('touchstart', handleTouchStart, { passive: false });
+        canvas.addEventListener('touchmove', handleTouchMove, { passive: false });
+        canvas.addEventListener('touchend', handleTouchEnd, { passive: false });
+        canvas.addEventListener('touchcancel', handleTouchEnd, { passive: false });
+        canvas.addEventListener('mousedown', (e) => {
+            if(isGameOver){ initGame(); return; }
+            let now = Date.now();
+            if (now - lastTapTime < 300) { trySpitFish(); lastTapTime = 0; return; }
+            lastTapTime = now;
+            touchStartX = e.clientX; touchStartY = e.clientY; isTouching = true;
+        });
+        canvas.addEventListener('mousemove', (e) => {
+            if(!isTouching || isGameOver) return;
+            let dx = e.clientX-touchStartX, dy = e.clientY-touchStartY;
+            let dist = Math.sqrt(dx*dx+dy*dy);
+            if(dist>10){ moveDir.x=dx/dist; moveDir.y=dy/dist; }
+        });
+        canvas.addEventListener('mouseup', handleTouchEnd);
+
+        dashBtn.addEventListener('touchstart', (e) => {
+            e.preventDefault(); e.stopPropagation(); tryDash();
+        }, { passive: false });
+        dashBtn.addEventListener('mousedown', (e) => { e.stopPropagation(); tryDash(); });
+        window.addEventListener('keydown', (e) => {
+            if (e.code === 'Space') {
+                e.preventDefault();
+                if (isGameOver) initGame(); else tryDash();
+            }
+        });
+
+        function tryDash() {
+            if (isGameOver || dashCooldown > 0 || stunTimer > 0) return;
+            dashTimer = 22; dashCooldown = 150; // 冷却缩短
+            createParticles(player.x, player.y, '#ffffff', 10);
+        }
+
+        function trySpitFish() {
+            if (player.size <= 22 || player.spitCooldown > 0) { addText('无法吐出！', '#ff5555'); return; }
+            let spitAngle = Math.PI;
+            if (moveDir.x || moveDir.y) spitAngle = Math.atan2(moveDir.y, moveDir.x) + Math.PI;
+            spitFish.push({
+                x: player.x + Math.cos(spitAngle)*(player.size+15),
+                y: player.y + Math.sin(spitAngle)*(player.size+15),
+                vx: Math.cos(spitAngle)*5, vy: Math.sin(spitAngle)*5,
+                size: 8, color: '#33ff99', wobble: 0, life: 600
+            });
+            player.targetSize = Math.max(20, player.targetSize - 8);
+            score = Math.max(0, score - 1); // 惩罚减轻
+            player.spitCooldown = 30;
+            combo = 0; comboElement.style.opacity = 0;
+            createParticles(player.x, player.y, '#00ccff', 10);
+            addText('🤮 吐出！ -1分', '#00ccff');
+        }
+
+        // ===== 生成 =====
+        function spawnFish(type) {
+            let angle = Math.random()*Math.PI*2;
+            let dist = 600 + Math.random()*400;
+            let x = player.x + Math.cos(angle)*dist;
+            let y = player.y + Math.sin(angle)*dist;
+            if (type === 'food') {
+                if (Math.random() < 0.06) {
+                    fishes.push({ x, y, type:'gold', vx:(Math.random()-0.5)*2, vy:(Math.random()-0.5)*2,
+                                  size: 13, color:'#ffdd00', wobble: Math.random()*6 });
+                } else {
+                    fishes.push({ x, y, type:'food', vx:(Math.random()-0.5), vy:(Math.random()-0.5),
+                                  size: Math.random()*8+10, color:'#33ff99', wobble: Math.random()*6 });
+                }
+            } else if (type === 'enemy') {
+                // 鲨鱼只比玩家大10%，不再庞大
+                fishes.push({ x, y, type:'enemy', heading: Math.random()*Math.PI*2, curSpeed: 1,
+                              vx: 0, vy: 0, size: Math.min(MAX_SIZE+10, player.targetSize*1.1+8),
+                              color:'#ff0033', wobble: Math.random()*6, isChasing: false });
+            } else if (type === 'jelly') {
+                fishes.push({ x, y, type:'jelly', vx:(Math.random()-0.5)*0.6, vy:(Math.random()-0.5)*0.6,
+                              size: 22, color:'#cc66ff', wobble: Math.random()*6 });
+            }
+        }
+
+        function spawnSchool() {
+            let angle = Math.random()*Math.PI*2;
+            let dist = 500 + Math.random()*500;
+            let cx = player.x + Math.cos(angle)*dist;
+            let cy = player.y + Math.sin(angle)*dist;
+            let va = Math.random()*Math.PI*2;
+            let vx = Math.cos(va)*0.8, vy = Math.sin(va)*0.8;
+            let n = 5 + Math.floor(Math.random()*4);
+            for (let i=0; i<n; i++) {
+                fishes.push({ x: cx+(Math.random()-0.5)*140, y: cy+(Math.random()-0.5)*140,
+                              type:'food', vx, vy, size: Math.random()*6+9,
+                              color:'#33ff99', wobble: Math.random()*6 });
+            }
+        }
+
+        function spawnKelp() {
+            let angle = Math.random()*Math.PI*2;
+            let dist = 500 + Math.random()*600;
+            let x = player.x + Math.cos(angle)*dist;
+            let y = player.y + Math.sin(angle)*dist;
+            let r = 70 + Math.random()*50;
+            let strands = [];
+            let count = 8 + Math.floor(Math.random()*6);
+            for(let i=0;i<count;i++){
+                let a = Math.random()*Math.PI*2;
+                let d = Math.random()*r*0.8;
+                strands.push({ x: Math.cos(a)*d, y: Math.sin(a)*d, h: 45+Math.random()*55, sway: Math.random()*6 });
+            }
+            kelps.push({ x, y, r, strands });
+        }
+
+        function spawnPowerup() {
+            let t = POWERUP_TYPES[Math.floor(Math.random()*POWERUP_TYPES.length)];
+            let angle = Math.random()*Math.PI*2;
+            let dist = 300 + Math.random()*300;
+            powerups.push({ x: player.x+Math.cos(angle)*dist, y: player.y+Math.sin(angle)*dist,
+                            size: 15, ...t, pulse: 0 });
+        }
+
+        function spawnBoss() {
+            let angle = Math.random()*Math.PI*2;
+            boss = { x: player.x+Math.cos(angle)*900, y: player.y+Math.sin(angle)*900,
+                     size: Math.min(player.size+40, 90), type:'boss', color:'#ff0055', wobble:0,
+                     heading: 0, curSpeed: 1, state: 'normal', stateTimer: 0, lungeCd: 160,
+                     duration: 12*60, total: 12*60 }; // BOSS时间缩短
+            bossbarElement.style.display = 'block';
+            addText('⚠ 鲨鱼王来袭！存活12秒！', '#ff0055');
+        }
+
+        function createParticles(x, y, color, count=15) {
+            for(let i=0; i<count; i++) {
+                particles.push({ x, y, vx:(Math.random()-0.5)*8, vy:(Math.random()-0.5)*8,
+                                 life:30, maxLife:30, color, size: Math.random()*4+2 });
+            }
+        }
+        function addText(str, color) {
+            texts.push({ str, color, x: player.x, y: player.y-40, life: 60 });
+        }
+
+        function worldToScreen(wx, wy) {
+            return { x: (wx-camera.x)*camera.scale + canvas.width/2,
+                     y: (wy-camera.y)*camera.scale + canvas.height*0.65 };
+        }
+
+        // ===== 鲨鱼AI：96%法则（比你慢） =====
+        function updateShark(f) {
+            let dx = player.x-f.x, dy = player.y-f.y;
+            let dist = Math.sqrt(dx*dx+dy*dy);
+            let viewRange = 700/camera.scale; // 视野范围扩大
+            let canSee = dist < viewRange && !(player.hidden && dist > 160);
+
+            if (canSee) {
+                f.isChasing = true;
+                let targetSpeed = getPlayerSpeed() * SHARK_SPEED_RATIO; // 比玩家慢！
+                f.curSpeed += (targetSpeed - f.curSpeed) * 0.03;
+                let desired = Math.atan2(dy, dx);
+                let diff = desired - f.heading;
+                while (diff > Math.PI) diff -= Math.PI*2;
+                while (diff < -Math.PI) diff += Math.PI*2;
+                let maxTurn = Math.max(0.012, 0.04 * (30 / f.size));
+                diff = Math.max(-maxTurn, Math.min(maxTurn, diff));
+                f.heading += diff;
+            } else {
+                f.isChasing = false;
+                f.curSpeed = Math.max(0.6, f.curSpeed * 0.995);
+                f.wobble += 0.02;
+                f.heading += Math.sin(f.wobble) * 0.012;
+            }
+            f.vx = Math.cos(f.heading) * f.curSpeed;
+            f.vy = Math.sin(f.heading) * f.curSpeed;
+
+            if (dist > 1600) {
+                let a = Math.random()*Math.PI*2;
+                f.x = player.x+Math.cos(a)*800; f.y = player.y+Math.sin(a)*800;
+                f.curSpeed = 1;
+            }
+            return f.isChasing && dist < viewRange + 400; // 预警范围也扩大
+        }
+
+        // ===== 绘制 =====
+        function drawKelp(k) {
+            let pos = worldToScreen(k.x, k.y);
+            let r = k.r * camera.scale;
+            if (pos.x < -r-120 || pos.x > canvas.width+r+120 || pos.y < -r-160 || pos.y > canvas.height+r+160) return;
+            ctx.save();
+            for (let s of k.strands) {
+                let sx = pos.x + s.x*camera.scale;
+                let sy = pos.y + s.y*camera.scale;
+                let h = s.h*camera.scale;
+                let sway = Math.sin(Date.now()/600 + s.sway) * 16 * camera.scale;
+                ctx.strokeStyle = 'rgba(30, 180, 100, 0.65)';
+                ctx.lineWidth = Math.max(2, 6*camera.scale);
+                ctx.lineCap = 'round';
+                ctx.shadowColor = '#1eb464'; ctx.shadowBlur = 8;
+                ctx.beginPath();
+                ctx.moveTo(sx, sy + h*0.4);
+                ctx.quadraticCurveTo(sx + sway*0.5, sy - h*0.3, sx + sway, sy - h*0.6);
+                ctx.stroke();
+            }
+            let inKelp = false;
+            let dx = player.x-k.x, dy = player.y-k.y;
+            if (dx*dx+dy*dy < k.r*k.r) inKelp = true;
+            ctx.shadowBlur = 0;
+            ctx.strokeStyle = inKelp ? 'rgba(46, 204, 113, 0.8)' : 'rgba(46, 204, 113, 0.25)';
+            ctx.lineWidth = 2;
+            ctx.setLineDash([8, 8]);
+            ctx.beginPath(); ctx.arc(pos.x, pos.y, r, 0, Math.PI*2); ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.restore();
+        }
+
+        function drawFish(fish, isPlayer=false) {
+            let pos = worldToScreen(fish.x, fish.y);
+            let size = fish.size * camera.scale;
+            if (pos.x < -size*3 || pos.x > canvas.width+size*3 || pos.y < -size*3 || pos.y > canvas.height+size*3) return;
+
+            ctx.save();
+            ctx.translate(pos.x, pos.y);
+            if (isPlayer && player.hidden) ctx.globalAlpha = 0.45;
+
+            let angle = 0;
+            if (isPlayer) {
+                if(moveDir.x || moveDir.y) angle = Math.atan2(moveDir.y, moveDir.x);
+                if (buffs.shield > 0) {
+                    ctx.strokeStyle = '#00aaff'; ctx.lineWidth = 3;
+                    ctx.shadowColor = '#00aaff'; ctx.shadowBlur = 20;
+                    ctx.globalAlpha = Math.sin(Date.now()/150)*0.3 + 0.6;
+                    ctx.beginPath(); ctx.arc(0, 0, size*1.5, 0, Math.PI*2); ctx.stroke();
+                    ctx.globalAlpha = player.hidden ? 0.45 : 1;
+                }
+                if (stunTimer > 0) {
+                    ctx.strokeStyle = '#cc66ff'; ctx.lineWidth = 2; ctx.shadowBlur = 0;
+                    ctx.beginPath();
+                    ctx.moveTo(-size*1.5,-size*1.5); ctx.lineTo(size*1.5,size*1.5);
+                    ctx.moveTo(size*1.5,-size*1.5); ctx.lineTo(-size*1.5,size*1.5);
+                    ctx.stroke();
+                }
+            } else {
+                if (fish.type === 'enemy' || fish.type === 'boss') angle = fish.heading;
+                else if (Math.abs(fish.vx)>0.1 || Math.abs(fish.vy)>0.1) angle = Math.atan2(fish.vy, fish.vx);
+                fish.wobble += 0.15;
+                angle += Math.sin(fish.wobble)*0.1;
+            }
+            ctx.rotate(angle);
+
+            let bodyColor = fish.color;
+            if (fish.type === 'enemy' && buffs.freeze > 0) bodyColor = '#66aaff';
+            if (fish.type === 'boss' && fish.state === 'telegraph')
+                bodyColor = (Math.floor(Date.now()/100)%2) ? '#ffffff' : fish.color;
+
+            ctx.shadowColor = bodyColor;
+            ctx.shadowBlur = fish.type === 'boss' ? 40 : (fish.type === 'gold' ? 30 : 15);
+            ctx.fillStyle = bodyColor;
+
+            ctx.beginPath();
+            ctx.ellipse(0, 0, size, size*0.6, 0, 0, Math.PI*2); ctx.fill();
+            ctx.beginPath();
+            ctx.moveTo(-size*0.8,0); ctx.lineTo(-size*1.5,-size*0.5); ctx.lineTo(-size*1.5,size*0.5);
+            ctx.closePath(); ctx.fill();
+
+            if (fish.type === 'enemy' || fish.type === 'boss') {
+                ctx.fillStyle = '#cc0011';
+                ctx.beginPath();
+                ctx.moveTo(0,-size*0.6); ctx.lineTo(-size*0.3,-size*1.1); ctx.lineTo(-size*0.5,-size*0.6);
+                ctx.closePath(); ctx.fill();
+                if (fish.type === 'boss') {
+                    ctx.fillStyle = '#ffdd00'; ctx.shadowColor='#ffdd00'; ctx.shadowBlur=20;
+                    ctx.beginPath();
+                    ctx.moveTo(-size*0.2,-size*0.55); ctx.lineTo(-size*0.15,-size*0.95);
+                    ctx.lineTo(0,-size*0.65); ctx.lineTo(size*0.15,-size*0.95);
+                    ctx.lineTo(size*0.2,-size*0.55);
+                    ctx.closePath(); ctx.fill();
+                }
+            }
+            if (fish.type === 'jelly') {
+                ctx.strokeStyle = bodyColor; ctx.lineWidth = 2;
+                for (let t = 0; t < 4; t++) {
+                    ctx.beginPath();
+                    ctx.moveTo(-size*0.5 + t*size*0.33, size*0.3);
+                    ctx.quadraticCurveTo(
+                        -size*0.5 + t*size*0.33 + Math.sin(fish.wobble*2+t)*8, size*0.9,
+                        -size*0.5 + t*size*0.33, size*1.4);
+                    ctx.stroke();
+                }
+            }
+
+            ctx.fillStyle = '#fff'; ctx.shadowBlur = 0;
+            ctx.beginPath();
+            ctx.arc(size*0.4, -size*0.2, size*0.15, 0, Math.PI*2); ctx.fill();
+            ctx.fillStyle = '#000';
+            ctx.beginPath();
+            ctx.arc(size*0.45, -size*0.2, size*0.08, 0, Math.PI*2); ctx.fill();
+            ctx.restore();
+        }
+
+        function drawSpitFish(f) {
+            let pos = worldToScreen(f.x, f.y);
+            let size = f.size * camera.scale;
+            ctx.save();
+            ctx.translate(pos.x, pos.y);
+            ctx.rotate(Math.atan2(f.vy, f.vx));
+            ctx.shadowColor = f.color; ctx.shadowBlur = 10;
+            ctx.fillStyle = f.color;
+            ctx.beginPath();
+            ctx.ellipse(0, 0, size, size*0.6, 0, 0, Math.PI*2); ctx.fill();
+            ctx.beginPath();
+            ctx.moveTo(-size*0.8,0); ctx.lineTo(-size*1.5,-size*0.5); ctx.lineTo(-size*1.5,size*0.5);
+            ctx.closePath(); ctx.fill();
+            ctx.restore();
+        }
+
+        function drawPowerup(p) {
+            let pos = worldToScreen(p.x, p.y);
+            p.pulse += 0.1;
+            let r = p.size * camera.scale * (Math.sin(p.pulse)*0.15 + 1);
+            ctx.save();
+            ctx.shadowColor = p.color; ctx.shadowBlur = 25;
+            ctx.fillStyle = p.color; ctx.globalAlpha = 0.8;
+            ctx.beginPath(); ctx.arc(pos.x, pos.y, r, 0, Math.PI*2); ctx.fill();
+            ctx.globalAlpha = 1; ctx.shadowBlur = 0;
+            ctx.fillStyle = '#fff'; ctx.font = 'bold 14px monospace'; ctx.textAlign = 'center';
+            ctx.fillText(p.label, pos.x, pos.y - r - 8);
+            ctx.restore();
+        }
+
+        function drawWarning(fish) {
+            let dx = fish.x - player.x, dy = fish.y - player.y;
+            let angle = Math.atan2(dy, dx);
+            let margin = 50;
+            let edgeX = Math.max(margin, Math.min(canvas.width-margin, canvas.width/2 + Math.cos(angle)*(canvas.width/2-margin)));
+            let edgeY = Math.max(margin, Math.min(canvas.height-margin, canvas.height*0.65 + Math.sin(angle)*(canvas.height*0.65-margin)));
+            ctx.save();
+            ctx.translate(edgeX, edgeY); ctx.rotate(angle);
+            ctx.globalAlpha = Math.sin(Date.now()/100)*0.3 + 0.7;
+            ctx.fillStyle = '#ff0033'; ctx.shadowColor='#ff0033'; ctx.shadowBlur = 15;
+            ctx.beginPath(); ctx.moveTo(20,0); ctx.lineTo(0,-15); ctx.lineTo(0,15);
+            ctx.closePath(); ctx.fill();
+            ctx.restore();
+        }
+
+        // ===== 主循环 =====
+        function gameLoop() {
+            if (isGameOver) return;
+
+            let depth = Math.min(1, score/100);
+            let r = Math.floor(depth*10), g = Math.floor(40 - depth*35), b = Math.floor(80 - depth*60);
+            ctx.fillStyle = `rgba(${r}, ${g}, ${b}, 0.4)`;
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            for (let k in buffs) if (buffs[k] > 0) buffs[k]--;
+            if (dashTimer > 0) { dashTimer--; createParticles(player.x, player.y, '#88ffee', 2); }
+            if (dashCooldown > 0) dashCooldown--;
+            if (player.spitCooldown > 0) player.spitCooldown--;
+            if (stunTimer > 0) stunTimer--;
+            if (comboTimer > 0) comboTimer--;
+            else if (combo > 0) { combo = 0; comboElement.style.opacity = 0; }
+
+            let playerSpeed = getPlayerSpeed();
+            if (stunTimer <= 0) {
+                player.x += moveDir.x * playerSpeed;
+                player.y += moveDir.y * playerSpeed;
+            } else {
+                player.x += (Math.random()-0.5)*2;
+                player.y += (Math.random()-0.5)*2;
+            }
+
+            camera.x = player.x; camera.y = player.y;
+            // 关键修复：体型60时scale=0.3，鱼只占屏幕一小块
+            camera.targetScale = Math.max(MIN_SCALE, Math.min(1.0, 30/player.size));
+            camera.scale += (camera.targetScale - camera.scale)*0.05;
+
+            if (player.size < player.targetSize) {
+                player.size += 0.5;
+                let t = (player.size-20)/(MAX_SIZE-20);
+                player.color = `hsl(${180 - t*140}, 100%, 60%)`;
+            } else if (player.size > player.targetSize) player.size -= 0.8;
+
+            player.hidden = false;
+            for (let k of kelps) {
+                let dx = player.x-k.x, dy = player.y-k.y;
+                if (dx*dx+dy*dy < k.r*k.r) { player.hidden = true; break; }
+            }
+            for (let i = kelps.length-1; i>=0; i--) {
+                let k = kelps[i];
+                let dx = k.x-player.x, dy = k.y-player.y;
+                if (dx*dx+dy*dy > 1500*1500) kelps.splice(i,1);
+            }
+            while (kelps.length < 6) spawnKelp();
+            for (let k of kelps) drawKelp(k);
+
+            for(let b of bubbles) {
+                let pos = worldToScreen(b.x, b.y);
+                if (pos.x<-10||pos.x>canvas.width+10||pos.y<-10||pos.y>canvas.height+10) continue;
+                b.y += b.speed;
+                if (b.y < player.y-500) b.y = player.y+500;
+                ctx.fillStyle='rgba(255,255,255,0.15)';
+                ctx.beginPath(); ctx.arc(pos.x,pos.y,b.r*camera.scale,0,Math.PI*2); ctx.fill();
+            }
+
+            if (buffs.magnet > 0) {
+                for (let f of fishes) {
+                    if (f.type !== 'food') continue;
+                    let dx = player.x-f.x, dy = player.y-f.y;
+                    let dist = Math.sqrt(dx*dx+dy*dy);
+                    if (dist < 300 && dist > 1) { f.x += dx/dist*5; f.y += dy/dist*5; }
+                }
+            }
+
+            for(let i=particles.length-1;i>=0;i--){
+                let p = particles[i];
+                p.x+=p.vx; p.y+=p.vy; p.vx*=0.95; p.vy*=0.95; p.life--;
+                if(p.life<=0){particles.splice(i,1);continue;}
+                let pos = worldToScreen(p.x,p.y);
+                ctx.globalAlpha = p.life/p.maxLife;
+                ctx.fillStyle=p.color; ctx.shadowColor=p.color; ctx.shadowBlur=10;
+                ctx.beginPath(); ctx.arc(pos.x,pos.y,p.size*camera.scale,0,Math.PI*2); ctx.fill();
+            }
+            ctx.globalAlpha = 1.0;
+
+            for(let i=texts.length-1;i>=0;i--){
+                let t = texts[i]; t.life--; t.y -= 0.8;
+                if(t.life<=0){texts.splice(i,1);continue;}
+                let pos = worldToScreen(t.x,t.y);
+                ctx.globalAlpha = Math.min(1, t.life/30);
+                ctx.fillStyle = t.color; ctx.shadowColor=t.color; ctx.shadowBlur=10;
+                ctx.font = 'bold 5vw monospace'; ctx.textAlign='center';
+                ctx.fillText(t.str, pos.x, pos.y);
+            }
+            ctx.globalAlpha = 1.0;
+
+            if (Math.random() < 0.006 && powerups.length < 3) spawnPowerup(); // 道具更多
+            for(let i=powerups.length-1;i>=0;i--){
+                let p = powerups[i];
+                if (p.y < player.y - 800) { powerups.splice(i,1); continue; }
+                let dx = player.x-p.x, dy = player.y-p.y;
+                if (Math.sqrt(dx*dx+dy*dy) < player.size + p.size) {
+                    powerups.splice(i,1);
+                    if (p.type==='speed'){ buffs.speed=600; addText('⚡ 疾速！','#00ff00'); }
+                    if (p.type==='shield'){ buffs.shield=99999; addText('🛡 护盾！','#00aaff'); }
+                    if (p.type==='magnet'){ buffs.magnet=480; addText('🧲 磁力！','#ffaa00'); }
+                    if (p.type==='freeze'){ buffs.freeze=300; addText('❄ 冰冻！','#99ffff'); }
+                    createParticles(p.x,p.y,p.color,25);
+                } else drawPowerup(p);
+            }
+
+            for(let i=spitFish.length-1;i>=0;i--){
+                let f = spitFish[i];
+                f.x += f.vx; f.y += f.vy; f.vx *= 0.98; f.vy *= 0.98; f.life--;
+                let dx=player.x-f.x, dy=player.y-f.y;
+                let dist = Math.sqrt(dx*dx+dy*dy);
+                if (dist < player.size*0.7 + f.size*0.7) {
+                    player.targetSize = Math.min(MAX_SIZE, player.targetSize + 1);
+                    score += 1;
+                    createParticles(f.x,f.y,f.color);
+                    spitFish.splice(i,1); continue;
+                }
+                if (f.life <= 0) { spitFish.splice(i,1); continue; }
+                drawSpitFish(f);
+            }
+
+            // ===== BOSS =====
+            if (!boss && score >= nextBossScore) spawnBoss();
+            if (boss) {
+                boss.duration--;
+                bossfillElement.style.width = (boss.duration/boss.total*100)+'%';
+                let dx = player.x-boss.x, dy = player.y-boss.y;
+                let dist = Math.sqrt(dx*dx+dy*dy);
+
+                if (buffs.freeze <= 0) {
+                    let targetSpeed, maxTurn;
+                    if (boss.state === 'telegraph') {
+                        targetSpeed = 1; maxTurn = 0.08;
+                        boss.stateTimer--;
+                        if (boss.stateTimer <= 0) { boss.state='lunge'; boss.stateTimer=32; }
+                    } else if (boss.state === 'lunge') {
+                        targetSpeed = getPlayerSpeed() * 1.4; // 突进不再恐怖
+                        maxTurn = 0.008;
+                        boss.stateTimer--;
+                        if (boss.stateTimer <= 0) { boss.state='normal'; boss.lungeCd=300; }
+                    } else {
+                        targetSpeed = getPlayerSpeed() * 0.98; // BOSS也比你慢
+                        maxTurn = 0.03;
+                        boss.lungeCd--;
+                        if (dist < 380 && boss.lungeCd <= 0) { boss.state='telegraph'; boss.stateTimer=60; }
+                    }
+                    boss.curSpeed += (targetSpeed - boss.curSpeed) * 0.04;
+                    let desired = Math.atan2(dy, dx);
+                    let diff = desired - boss.heading;
+                    while (diff > Math.PI) diff -= Math.PI*2;
+                    while (diff < -Math.PI) diff += Math.PI*2;
+                    diff = Math.max(-maxTurn, Math.min(maxTurn, diff));
+                    boss.heading += diff;
+                    boss.vx = Math.cos(boss.heading)*boss.curSpeed;
+                    boss.vy = Math.sin(boss.heading)*boss.curSpeed;
+                    boss.x += boss.vx; boss.y += boss.vy;
+                } else { boss.curSpeed *= 0.9; }
+
+                if (dist < player.size*0.7 + boss.size*0.7) {
+                    if (buffs.shield > 0) {
+                        buffs.shield = 0;
+                        createParticles(player.x,player.y,'#00aaff',30);
+                        addText('护盾破碎！','#00aaff');
+                        let a = Math.atan2(player.y-boss.y, player.x-boss.x);
+                        boss.x -= Math.cos(a)*300; boss.y -= Math.sin(a)*300;
+                        boss.state = 'normal'; boss.lungeCd = 240;
+                    } else {
+                        createParticles(player.x,player.y,player.color,40);
+                        gameOver(); return;
+                    }
+                }
+                if (boss.duration <= 0) {
+                    score += 50; addText('👑 击退鲨鱼王 +50！','#ffdd00');
+                    createParticles(boss.x,boss.y,'#ffdd00',50);
+                    boss = null; bossbarElement.style.display = 'none';
+                    nextBossScore += 40;
+                } else {
+                    drawWarning(boss);
+                    drawFish(boss);
+                    if (boss.state === 'telegraph') {
+                        let pos = worldToScreen(boss.x, boss.y);
+                        ctx.save();
+                        ctx.fillStyle = '#ffdd00'; ctx.font = 'bold 32px monospace'; ctx.textAlign='center';
+                        ctx.shadowColor='#ffdd00'; ctx.shadowBlur = 15;
+                        ctx.fillText('⚠!', pos.x, pos.y - boss.size*camera.scale - 18);
+                        ctx.restore();
+                    }
+                }
+            }
+
+            // ===== 鱼群 =====
+            let enemyCount = 0;
+            for (let i = fishes.length-1; i >= 0; i--) {
+                let f = fishes[i];
+                if (f.type==='enemy') {
+                    enemyCount++;
+                    let showWarn = false;
+                    if (buffs.freeze <= 0) showWarn = updateShark(f);
+                    else { f.vx *= 0.9; f.vy *= 0.9; f.curSpeed *= 0.9; }
+                    if (showWarn) drawWarning(f);
+                } else if (f.type === 'gold') {
+                    let dx = f.x-player.x, dy = f.y-player.y;
+                    let dist = Math.sqrt(dx*dx+dy*dy);
+                    if (dist < 280) {
+                        let a = Math.atan2(dy, dx);
+                        f.vx += Math.cos(a)*0.35; f.vy += Math.sin(a)*0.35;
+                    } else if (Math.random() < 0.04) {
+                        let a = Math.random()*Math.PI*2;
+                        f.vx = Math.cos(a)*2; f.vy = Math.sin(a)*2;
+                    }
+                    let sp = Math.sqrt(f.vx*f.vx+f.vy*f.vy);
+                    if (sp > 3.2) { f.vx = f.vx/sp*3.2; f.vy = f.vy/sp*3.2; }
+                }
+
+                f.x += f.vx; f.y += f.vy;
+
+                let dx = player.x-f.x, dy = player.y-f.y;
+                let dist = Math.sqrt(dx*dx+dy*dy);
+
+                if (dist < player.size*0.7 + f.size*0.7) {
+                    if (f.type === 'food') {
+                        combo++; comboTimer = 180;
+                        let multiplier = 1 + Math.floor(combo/3);
+                        score += multiplier;
+                        // 体型封顶后只加分不长大
+                        player.targetSize = Math.min(MAX_SIZE, player.targetSize + 2);
+                        createParticles(f.x,f.y,f.color);
+                        fishes.splice(i,1);
+                        if (Math.random() < 0.25) spawnSchool(); else spawnFish('food');
+                        if (combo >= 3) {
+                            comboElement.style.opacity = 1;
+                            comboElement.innerText = `🔥 ${combo} 连击 x${multiplier}倍！`;
+                        }
+                        // 新手保护期后鲨鱼才增多
+                        let allowedEnemies = score < EASY_SCORE ? 1 : MAX_ENEMIES;
+                        if (score % 8 === 0 && enemyCount < allowedEnemies) spawnFish('enemy');
+                        continue;
+                    } else if (f.type === 'gold') {
+                        combo++; comboTimer = 180;
+                        score += 10;
+                        player.targetSize = Math.min(MAX_SIZE, player.targetSize + 4);
+                        createParticles(f.x,f.y,'#ffdd00',30);
+                        addText('🌟 黄金鱼 +10！','#ffdd00');
+                        fishes.splice(i,1);
+                        continue;
+                    } else if (f.type === 'enemy') {
+                        if (buffs.shield > 0) {
+                            buffs.shield = 0;
+                            createParticles(player.x,player.y,'#00aaff',30);
+                            addText('护盾破碎！','#00aaff');
+                            fishes.splice(i,1);
+                            continue;
+                        } else {
+                            createParticles(player.x,player.y,player.color,40);
+                            gameOver(); return;
+                        }
+                    } else if (f.type === 'jelly') {
+                        if (stunTimer <= 0) {
+                            stunTimer = 90; combo = 0; // 麻痹时间缩短
+                            addText('⚡ 被麻痹了！','#cc66ff');
+                            createParticles(player.x,player.y,'#cc66ff',20);
+                        }
+                        fishes.splice(i,1); spawnFish('jelly');
+                        continue;
+                    }
+                }
+                if (dist > 1200) {
+                    fishes.splice(i,1);
+                    if (f.type==='jelly') spawnFish('jelly');
+                    else spawnFish(f.type);
+                    continue;
+                }
+                drawFish(f);
+            }
+
+            drawFish(player, true);
+
+            let buffHtml = '';
+            if (buffs.speed>0) buffHtml += `<div style="color:#00ff00">⚡加速 ${(buffs.speed/60).toFixed(0)}s</div>`;
+            if (buffs.shield>0) buffHtml += `<div style="color:#00aaff">🛡护盾 ON</div>`;
+            if (buffs.magnet>0) buffHtml += `<div style="color:#ffaa00">🧲磁力 ${(buffs.magnet/60).toFixed(0)}s</div>`;
+            if (buffs.freeze>0) buffHtml += `<div style="color:#99ffff">❄冰冻 ${(buffs.freeze/60).toFixed(0)}s</div>`;
+            if (player.hidden) buffHtml += `<div style="color:#2ecc71">🌿 隐藏中</div>`;
+            if (stunTimer>0) buffHtml += `<div style="color:#cc66ff">⚡麻痹中...</div>`;
+            buffbarElement.innerHTML = buffHtml;
+
+            let baseSpeed = Math.max(2.2, 4 - (player.size-20)*0.03);
+            let speedPct = ((baseSpeed - 2.2) / 1.8) * 100;
+            speedPct = Math.max(0, Math.min(100, speedPct));
+            speedfillElement.style.width = speedPct + '%';
+            speedfillElement.style.background = speedPct > 60 ? '#00ff00' : (speedPct > 30 ? '#ffaa00' : '#ff3333');
+
+            dashfillElement.style.height = (dashCooldown/150*100) + '%';
+
+            scoreElement.innerText = `得分: ${score} | 最高: ${highScore}`;
+            animationId = requestAnimationFrame(gameLoop);
+        }
+
+        function gameOver() {
+            isGameOver = true;
+            joystick.style.display='none'; isTouching = false;
+            bossbarElement.style.display = 'none';
+            if (score > highScore) {
+                highScore = score;
+                localStorage.setItem('fishHighScore', highScore);
+            }
+            ctx.fillStyle = 'rgba(0,0,0,0.85)';
+            ctx.fillRect(0,0,canvas.width,canvas.height);
+            ctx.shadowColor='#ff0033'; ctx.shadowBlur=20;
+            ctx.fillStyle='#ff0033'; ctx.font='bold 10vw Courier New'; ctx.textAlign='center';
+            ctx.fillText('被吞噬！', canvas.width/2, canvas.height/2-30);
+            ctx.shadowColor='#fff'; ctx.shadowBlur=10; ctx.fillStyle='#fff'; ctx.font='5vw Courier New';
+            ctx.fillText(`最终得分: ${score}`, canvas.width/2, canvas.height/2+30);
+            if (score >= highScore && score > 0) {
+                ctx.fillStyle='#ffdd00'; ctx.font='bold 4.5vw Courier New';
+                ctx.fillText('🏆 新纪录！', canvas.width/2, canvas.height/2+70);
+            }
+            ctx.fillStyle='#00ccff'; ctx.font='4vw Courier New';
+            ctx.fillText('点击屏幕重新开始', canvas.width/2, canvas.height/2+110);
+        }
+
+        initGame();
+    </script>
+</body>
+</html>
